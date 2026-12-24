@@ -149,8 +149,9 @@ def render_scene(
     render_args.resolution_x = config.width
     render_args.resolution_y = config.height
     render_args.resolution_percentage = 100
-    render_args.tile_x = config.render_tile_size
-    render_args.tile_y = config.render_tile_size
+    if bpy.app.version < (3, 0, 0):  # 3.0 replaced these with automatic tiling
+        render_args.tile_x = config.render_tile_size
+        render_args.tile_y = config.render_tile_size
     if config.use_gpu:
         # Blender changed the API for enabling CUDA at some point
         if bpy.app.version < (2, 78, 0):
@@ -168,12 +169,17 @@ def render_scene(
             bpy.context.preferences.addons["cycles"].preferences.get_devices()
 
     if not (config.use_gpu and config.use_optix):
-        bpy.data.worlds['World'].cycles.sample_as_light = True
+        world = bpy.data.worlds['World'].cycles
+        if bpy.app.version < (3, 5, 0):
+            world.sample_as_light = True
+        else:
+            world.sampling_method = 'AUTOMATIC'
 
     # Some CYCLES-specific stuff
     bpy.context.scene.cycles.blur_glossy = 2.0
     bpy.context.scene.cycles.samples = config.render_num_samples
-    bpy.context.scene.cycles.transparent_min_bounces = config.render_min_bounces
+    if bpy.app.version < (3, 0, 0):
+        bpy.context.scene.cycles.transparent_min_bounces = config.render_min_bounces
     bpy.context.scene.cycles.transparent_max_bounces = config.render_max_bounces
     if config.use_gpu:
         bpy.context.scene.cycles.device = 'GPU'
@@ -604,6 +610,22 @@ def check_visibility(blender_objects, min_pixels_per_object):
     return True, masks, extra_masks
 
 
+def set_compositor_switch(value):
+    """Set the base scene's denoise Switch node, returning its old value.
+    Blender 5 renamed Scene.node_tree and turned the node's flag into a socket."""
+    scene = bpy.context.scene
+    tree = scene.compositing_node_group if bpy.app.version >= (5, 0, 0) else scene.node_tree
+    node = tree.nodes.get("Switch") if tree else None
+    if node is None:
+        print("No compositor Switch node; leaving compositing as it is")
+        return None
+    if hasattr(node, "check"):
+        old, node.check = node.check, value
+    else:
+        old, node.inputs["Switch"].default_value = node.inputs["Switch"].default_value, value
+    return old
+
+
 def render_shadeless(blender_objects, path='flat.png'):
     """
     Render a version of the scene with shading disabled and unique materials
@@ -621,8 +643,7 @@ def render_shadeless(blender_objects, path='flat.png'):
     render_args.filepath = path
 
     # Switch denoising state
-    old_denoising_state = bpy.context.scene.node_tree.nodes["Switch"].check
-    bpy.context.scene.node_tree.nodes["Switch"].check = False
+    old_denoising_state = set_compositor_switch(False)
     old_cycles_denoising = bpy.context.view_layer.cycles.use_denoising
     bpy.context.view_layer.cycles.use_denoising = False
 
@@ -750,7 +771,8 @@ def render_shadeless(blender_objects, path='flat.png'):
     render_args.filter_size = old_filter_size
     bpy.context.scene.display.shading.light = old_shading
     bpy.context.scene.display.render_aa = old_aa
-    bpy.context.scene.node_tree.nodes["Switch"].check = old_denoising_state
+    if old_denoising_state is not None:
+        set_compositor_switch(old_denoising_state)
     bpy.context.view_layer.cycles.use_denoising = old_cycles_denoising
     bpy.context.scene.cycles.blur_glossy = old_blur
     bpy.context.scene.cycles.samples = old_samples
